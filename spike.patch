@@ -1,0 +1,907 @@
+diff --git a/apps/web/lingui.config.ts b/apps/web/lingui.config.ts
+new file mode 100644
+index 0000000..7bfe444
+--- /dev/null
++++ b/apps/web/lingui.config.ts
+@@ -0,0 +1,15 @@
++import { defineConfig } from '@lingui/cli';
++import { formatter } from '@lingui/format-po';
++
++export default defineConfig({
++  sourceLocale: 'en',
++  locales: ['en', 'th'],
++  catalogs: [
++    {
++      path: '<rootDir>/src/locales/{locale}',
++      include: ['src'],
++      exclude: ['src/api/gen/**', 'src/routeTree.gen.ts', '**/*.test.ts'],
++    },
++  ],
++  format: formatter({ lineNumbers: false }),
++});
+diff --git a/apps/web/package.json b/apps/web/package.json
+index 7d46871..2936f93 100644
+--- a/apps/web/package.json
++++ b/apps/web/package.json
+@@ -15,6 +15,8 @@
+     "@better-auth/api-key": "1.7.31",
+     "@better-auth/oauth-provider": "1.7.31",
+     "@better-auth/passkey": "1.7.31",
++    "@lingui/core": "6.13.0",
++    "@lingui/react": "6.13.0",
+     "@repo/schemas": "workspace:*",
+     "@tanstack/react-query": "5.108.9",
+     "@tanstack/react-router": "1.171.0",
+@@ -29,6 +31,9 @@
+   },
+   "devDependencies": {
+     "@axe-core/playwright": "4.14.1",
++    "@lingui/cli": "6.13.0",
++    "@lingui/format-po": "6.13.0",
++    "@lingui/vite-plugin": "6.13.0",
+     "@playwright/test": "1.66.1",
+     "@tailwindcss/vite": "4.3.5",
+     "@tanstack/router-plugin": "1.170.1",
+diff --git a/apps/web/src/api/mutator.ts b/apps/web/src/api/mutator.ts
+index 1ec1e96..81707cb 100644
+--- a/apps/web/src/api/mutator.ts
++++ b/apps/web/src/api/mutator.ts
+@@ -1,5 +1,5 @@
+ import { API_URL } from '../config.ts';
+-import { UNREACHABLE } from '../features/auth/result.ts';
++import { unreachable } from '../features/auth/result.ts';
+ 
+ export class ApiError extends Error {
+   readonly status: number;
+@@ -33,7 +33,7 @@ export async function apiFetch<T>(
+       credentials: 'include',
+     });
+   } catch (error) {
+-    throw new Error(UNREACHABLE, { cause: error });
++    throw new Error(unreachable(), { cause: error });
+   }
+   const text = await response.text();
+   const json = response.headers.get('content-type')?.includes('json');
+diff --git a/apps/web/src/features/auth/result.ts b/apps/web/src/features/auth/result.ts
+index 46c146e..453e255 100644
+--- a/apps/web/src/features/auth/result.ts
++++ b/apps/web/src/features/auth/result.ts
+@@ -1,3 +1,7 @@
++import type { MessageDescriptor } from '@lingui/core';
++import { i18n } from '@lingui/core';
++import { msg, t } from '@lingui/core/macro';
++
+ /** What a sign-in answer asks the page to do next. */
+ export function nextStep(data: unknown): 'two-factor' | 'redirect' | 'home' {
+   const answer = (data ?? {}) as {
+@@ -13,29 +17,26 @@ export function nextStep(data: unknown): 'two-factor' | 'redirect' | 'home' {
+ 
+ export type AuthError = { code?: string; message?: string; status?: number };
+ 
+-const MESSAGES: Record<string, string> = {
+-  TOTP_CODE_ALREADY_USED: 'This code was already used. Wait for the next code.',
+-  SESSION_NOT_FRESH: 'Sign out and sign in again, then retry.',
+-  invalid_signature:
+-    'This sign-in link is not valid or has expired. Start again from your app.',
++const MESSAGES: Record<string, MessageDescriptor> = {
++  TOTP_CODE_ALREADY_USED: msg`This code was already used. Wait for the next code.`,
++  SESSION_NOT_FRESH: msg`Sign out and sign in again, then retry.`,
++  invalid_signature: msg`This sign-in link is not valid or has expired. Start again from your app.`,
+ };
+ 
+ export function errorText(error: AuthError): string {
+-  return (
+-    MESSAGES[error.code ?? ''] ??
+-    error.message ??
+-    'Something went wrong. Try again.'
+-  );
++  const known = MESSAGES[error.code ?? ''];
++  if (known) return i18n._(known);
++  return error.message ?? t`Something went wrong. Try again.`;
+ }
+ 
+-export const UNREACHABLE = 'Could not reach the server. Try again.';
++export const unreachable = () => t`Could not reach the server. Try again.`;
+ 
+ /** A Better Auth client call as a promise that rejects with the text to show. */
+ export async function authResult<T>(
+   call: Promise<{ data: T; error: AuthError | null }>,
+ ): Promise<NonNullable<T>> {
+   const { data, error } = await call.catch(() => {
+-    throw new Error(UNREACHABLE);
++    throw new Error(unreachable());
+   });
+   if (error) throw new Error(errorText(error));
+   return data as NonNullable<T>;
+diff --git a/apps/web/src/features/auth/sign-in.tsx b/apps/web/src/features/auth/sign-in.tsx
+index 15a274f..097ed09 100644
+--- a/apps/web/src/features/auth/sign-in.tsx
++++ b/apps/web/src/features/auth/sign-in.tsx
+@@ -1,3 +1,6 @@
++import { Trans, useLingui } from '@lingui/react/macro';
++import { msg } from '@lingui/core/macro';
++import type { MessageDescriptor } from '@lingui/core';
+ import { Link } from '@tanstack/react-router';
+ import { useState } from 'react';
+ import { Button } from '@/components/ui/button';
+@@ -5,39 +8,49 @@ import { authClient } from '../../lib/auth-client.ts';
+ import { nextFromLocation } from '../../lib/next.ts';
+ import { AuthForm, ErrorSummary, type Field } from './auth-form.tsx';
+ import { AuthPage } from './auth-page.tsx';
+-import { errorReturnUrl, errorText, nextStep, UNREACHABLE } from './result.ts';
++import { errorReturnUrl, errorText, nextStep, unreachable } from './result.ts';
+ import { useSignedIn } from './use-signed-in.ts';
+ 
+-const EMAIL: Field = {
++type FieldText = Omit<Field, 'label' | 'required'> & {
++  label: MessageDescriptor;
++  required: MessageDescriptor;
++};
++const EMAIL: FieldText = {
+   name: 'email',
+-  label: 'Email',
++  label: msg`Email`,
+   type: 'email',
+   autoComplete: 'email webauthn',
+-  required: 'Enter your email address',
++  required: msg`Enter your email address`,
+ };
+-const PASSWORD: Field = {
++const PASSWORD: FieldText = {
+   name: 'password',
+-  label: 'Password',
++  label: msg`Password`,
+   type: 'password',
+   autoComplete: 'current-password',
+-  required: 'Enter your password',
++  required: msg`Enter your password`,
+ };
+-const TOTP: Field = {
++const TOTP: FieldText = {
+   name: 'code',
+-  label: 'Authentication code',
++  label: msg`Authentication code`,
+   autoComplete: 'one-time-code',
+   inputMode: 'numeric',
+-  required: 'Enter the code from your authenticator app',
++  required: msg`Enter the code from your authenticator app`,
+ };
+-const BACKUP: Field = {
++const BACKUP: FieldText = {
+   name: 'code',
+-  label: 'Backup code',
++  label: msg`Backup code`,
+   autoComplete: 'one-time-code',
+-  required: 'Enter a backup code',
++  required: msg`Enter a backup code`,
+ };
+ 
+ export function SignIn() {
+   const signedIn = useSignedIn();
++  const { t } = useLingui();
++  const field = ({ label, required, ...rest }: FieldText): Field => ({
++    ...rest,
++    label: t(label),
++    required: t(required),
++  });
+   const [step, setStep] = useState<'password' | 'totp' | 'backup'>('password');
+   const [error, setError] = useState<string>();
+ 
+@@ -50,18 +63,18 @@ export function SignIn() {
+       if (result.error) setError(errorText(result.error));
+       else await signedIn(result.data);
+     } catch {
+-      setError(UNREACHABLE);
++      setError(unreachable());
+     }
+   }
+ 
+   if (step !== 'password') {
+     const totp = step === 'totp';
+     return (
+-      <AuthPage title="Two-factor authentication">
++      <AuthPage title={t`Two-factor authentication`}>
+         <AuthForm
+           key={step}
+-          fields={[totp ? TOTP : BACKUP]}
+-          submit="Verify"
++          fields={[field(totp ? TOTP : BACKUP)]}
++          submit={t`Verify`}
+           onSubmit={async ({ code }) => {
+             try {
+               const { data, error } = totp
+@@ -70,7 +83,7 @@ export function SignIn() {
+               if (error) return { field: 'code', message: errorText(error) };
+               await signedIn(data);
+             } catch {
+-              return { message: UNREACHABLE };
++              return { message: unreachable() };
+             }
+           }}
+         />
+@@ -78,7 +91,11 @@ export function SignIn() {
+           variant="link"
+           onClick={() => setStep(totp ? 'backup' : 'totp')}
+         >
+-          {totp ? 'Use a backup code' : 'Use your authenticator app'}
++          {totp ? (
++            <Trans>Use a backup code</Trans>
++          ) : (
++            <Trans>Use your authenticator app</Trans>
++          )}
+         </Button>
+       </AuthPage>
+     );
+@@ -87,11 +104,11 @@ export function SignIn() {
+   // Set by Better Auth on the OIDC error callback.
+   const failed = new URLSearchParams(window.location.search).get('error');
+   return (
+-    <AuthPage title="Sign in">
++    <AuthPage title={t`Sign in`}>
+       <AuthForm
+-        fields={[EMAIL, PASSWORD]}
+-        submit="Sign in"
+-        initialError={failed ? `Sign-in failed (${failed}).` : undefined}
++        fields={[field(EMAIL), field(PASSWORD)]}
++        submit={t`Sign in`}
++        initialError={failed ? t`Sign-in failed (${failed}).` : undefined}
+         onSubmit={async ({ email, password }) => {
+           setError(undefined);
+           try {
+@@ -103,17 +120,19 @@ export function SignIn() {
+             if (nextStep(data) === 'two-factor') setStep('totp');
+             else await signedIn(data);
+           } catch {
+-            return { message: UNREACHABLE };
++            return { message: unreachable() };
+           }
+         }}
+       />
+-      <p className="text-center text-sm text-muted-foreground">or</p>
++      <p className="text-center text-sm text-muted-foreground">
++        <Trans>or</Trans>
++      </p>
+       <ErrorSummary errors={error ? [{ message: error }] : []} />
+       <Button
+         variant="outline"
+         onClick={() => void other(() => authClient.signIn.passkey())}
+       >
+-        Sign in with a passkey
++        <Trans>Sign in with a passkey</Trans>
+       </Button>
+       <Button
+         variant="outline"
+@@ -127,13 +146,15 @@ export function SignIn() {
+           )
+         }
+       >
+-        Sign in with OIDC
++        <Trans>Sign in with OIDC</Trans>
+       </Button>
+       <p className="text-sm">
+-        Don't have an account?{' '}
+-        <Link className="underline" to="/sign-up" search={true}>
+-          Sign up
+-        </Link>
++        <Trans>
++          Don't have an account?{' '}
++          <Link className="underline" to="/sign-up" search={true}>
++            Sign up
++          </Link>
++        </Trans>
+       </p>
+     </AuthPage>
+   );
+diff --git a/apps/web/src/features/auth/sign-up.tsx b/apps/web/src/features/auth/sign-up.tsx
+index d2de3e0..4895e21 100644
+--- a/apps/web/src/features/auth/sign-up.tsx
++++ b/apps/web/src/features/auth/sign-up.tsx
+@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router';
+ import { authClient } from '../../lib/auth-client.ts';
+ import { AuthForm, type Field } from './auth-form.tsx';
+ import { AuthPage } from './auth-page.tsx';
+-import { errorText, UNREACHABLE } from './result.ts';
++import { errorText, unreachable } from './result.ts';
+ import { useSignedIn } from './use-signed-in.ts';
+ 
+ const FIELDS: Field[] = [
+@@ -52,7 +52,7 @@ export function SignUp() {
+             }
+             await signedIn(data);
+           } catch {
+-            return { message: UNREACHABLE };
++            return { message: unreachable() };
+           }
+         }}
+       />
+diff --git a/apps/web/src/features/consent/consent.tsx b/apps/web/src/features/consent/consent.tsx
+index 806bce6..2ac86f1 100644
+--- a/apps/web/src/features/consent/consent.tsx
++++ b/apps/web/src/features/consent/consent.tsx
+@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
+ import { authClient } from '../../lib/auth-client.ts';
+ import { ErrorSummary } from '../auth/auth-form.tsx';
+ import { AuthPage } from '../auth/auth-page.tsx';
+-import { errorText, UNREACHABLE } from '../auth/result.ts';
++import { errorText, unreachable } from '../auth/result.ts';
+ import { redirectHost, scopeText } from './describe.ts';
+ 
+ /**
+@@ -40,7 +40,7 @@ export function Consent({ email }: { email: string }) {
+       if (!error) return;
+       setError(errorText(error));
+     } catch {
+-      setError(UNREACHABLE);
++      setError(unreachable());
+     }
+     setBusy(false);
+   }
+diff --git a/apps/web/src/features/consent/describe.ts b/apps/web/src/features/consent/describe.ts
+index b8dc93c..0c16060 100644
+--- a/apps/web/src/features/consent/describe.ts
++++ b/apps/web/src/features/consent/describe.ts
+@@ -1,13 +1,18 @@
+-const SCOPES: Record<string, string> = {
+-  openid: 'Confirm who you are.',
+-  profile: 'See your name and profile picture.',
+-  email: 'See your email address.',
+-  offline_access:
+-    'Keep access after you sign out. Access continues until you revoke it, or until the app does not refresh it for 30 days.',
++import type { MessageDescriptor } from '@lingui/core';
++import { i18n } from '@lingui/core';
++import { msg, t } from '@lingui/core/macro';
++
++const SCOPES: Record<string, MessageDescriptor> = {
++  openid: msg`Confirm who you are.`,
++  profile: msg`See your name and profile picture.`,
++  email: msg`See your email address.`,
++  offline_access: msg`Keep access after you sign out. Access continues until you revoke it, or until the app does not refresh it for 30 days.`,
+ };
+ 
+-export const scopeText = (scope: string) =>
+-  SCOPES[scope] ?? `Use the "${scope}" permission.`;
++export const scopeText = (scope: string) => {
++  const known = SCOPES[scope];
++  return known ? i18n._(known) : t`Use the "${scope}" permission.`;
++};
+ 
+ /** The host the user goes to next. A native app's custom scheme has none, so show the scheme. */
+ export function redirectHost(redirectUri: string): string {
+@@ -15,6 +20,6 @@ export function redirectHost(redirectUri: string): string {
+     const url = new URL(redirectUri);
+     return url.host || url.protocol;
+   } catch {
+-    return 'an unknown address';
++    return t`an unknown address`;
+   }
+ }
+diff --git a/apps/web/src/features/layout/layout.tsx b/apps/web/src/features/layout/layout.tsx
+index bafbb0d..85f3d6d 100644
+--- a/apps/web/src/features/layout/layout.tsx
++++ b/apps/web/src/features/layout/layout.tsx
+@@ -1,12 +1,14 @@
++import { Trans, useLingui } from '@lingui/react/macro';
+ import { useQueryClient } from '@tanstack/react-query';
+ import { Link, Outlet, useNavigate } from '@tanstack/react-router';
+ import { useState } from 'react';
+ import { Button } from '@/components/ui/button';
+ import { webExamples } from '../../examples.ts';
+ import { authClient } from '../../lib/auth-client.ts';
+-import { UNREACHABLE } from '../auth/result.ts';
++import { unreachable } from '../auth/result.ts';
+ 
+ export function Layout() {
++  const { t } = useLingui();
+   const queryClient = useQueryClient();
+   const navigate = useNavigate();
+   const [error, setError] = useState('');
+@@ -16,9 +18,9 @@ export function Layout() {
+     try {
+       const result = await authClient.signOut();
+       // Stay: the session is still alive.
+-      if (result.error) return setError('Sign-out failed. Try again.');
++      if (result.error) return setError(t`Sign-out failed. Try again.`);
+     } catch {
+-      return setError(UNREACHABLE);
++      return setError(unreachable());
+     }
+     queryClient.clear();
+     await navigate({ to: '/sign-in' });
+@@ -28,10 +30,18 @@ export function Layout() {
+     <>
+       <header className="flex flex-wrap items-center gap-4 border-b px-4 py-3">
+         <nav className="flex flex-1 flex-wrap gap-4 text-sm">
+-          <Link to="/">Home</Link>
+-          <Link to="/settings/security">Security</Link>
+-          <Link to="/settings/webhooks">Webhooks</Link>
+-          <Link to="/settings/api-keys">API keys</Link>
++          <Link to="/">
++            <Trans>Home</Trans>
++          </Link>
++          <Link to="/settings/security">
++            <Trans>Security</Trans>
++          </Link>
++          <Link to="/settings/webhooks">
++            <Trans>Webhooks</Trans>
++          </Link>
++          <Link to="/settings/api-keys">
++            <Trans>API keys</Trans>
++          </Link>
+           {webExamples.nav.map(({ href, label }) => (
+             <a key={href} href={href}>
+               {label}
+@@ -40,7 +50,7 @@ export function Layout() {
+         </nav>
+         <output className="text-sm text-destructive">{error}</output>
+         <Button variant="outline" size="sm" onClick={() => void signOut()}>
+-          Sign out
++          <Trans>Sign out</Trans>
+         </Button>
+       </header>
+       <main className="mx-auto w-full max-w-2xl px-4 py-8">
+diff --git a/apps/web/src/features/security/passkeys.tsx b/apps/web/src/features/security/passkeys.tsx
+index b51f5f9..cf1e18d 100644
+--- a/apps/web/src/features/security/passkeys.tsx
++++ b/apps/web/src/features/security/passkeys.tsx
+@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button';
+ import { ConfirmButton } from '../../components/confirm-button.tsx';
+ import { QueryState } from '../../components/query-state.tsx';
+ import { authClient } from '../../lib/auth-client.ts';
+-import { authResult, errorText, UNREACHABLE } from '../auth/result.ts';
++import { authResult, errorText, unreachable } from '../auth/result.ts';
+ 
+ export function Passkeys() {
+   const passkeys = useQuery({
+@@ -22,7 +22,7 @@ export function Passkeys() {
+       setStatus(error ? errorText(error) : 'Passkey added.');
+       if (!error) await passkeys.refetch();
+     } catch {
+-      setStatus(UNREACHABLE);
++      setStatus(unreachable());
+     }
+     setBusy(false);
+   }
+diff --git a/apps/web/src/i18n.ts b/apps/web/src/i18n.ts
+new file mode 100644
+index 0000000..484e6bf
+--- /dev/null
++++ b/apps/web/src/i18n.ts
+@@ -0,0 +1,22 @@
++import { i18n, type Messages } from '@lingui/core';
++
++export const locales = ['en', 'th'] as const;
++export type Locale = (typeof locales)[number];
++
++/** The first browser language the app has, else the source locale. */
++export function detectLocale(wanted: readonly string[]): Locale {
++  for (const tag of wanted) {
++    const match = locales.find((l) => l === tag.split('-')[0]);
++    if (match) return match;
++  }
++  return 'en';
++}
++
++export async function loadLocale(locale: Locale): Promise<void> {
++  // TypeScript gives a template-literal import the type any.
++  const { messages } = (await import(`./locales/${locale}.po`)) as {
++    messages: Messages;
++  };
++  i18n.loadAndActivate({ locale, messages });
++  document.documentElement.lang = locale;
++}
+diff --git a/apps/web/src/locales/en.po b/apps/web/src/locales/en.po
+new file mode 100644
+index 0000000..fc0ffbf
+--- /dev/null
++++ b/apps/web/src/locales/en.po
+@@ -0,0 +1,152 @@
++msgid ""
++msgstr ""
++"POT-Creation-Date: 2026-12-25 15:03+0700\n"
++"MIME-Version: 1.0\n"
++"Content-Type: text/plain; charset=utf-8\n"
++"Content-Transfer-Encoding: 8bit\n"
++"X-Generator: @lingui/cli\n"
++"Language: en\n"
++
++#: src/features/consent/describe.ts
++msgid "an unknown address"
++msgstr "an unknown address"
++
++#: src/features/layout/layout.tsx
++msgid "API keys"
++msgstr "API keys"
++
++#: src/features/auth/sign-in.tsx
++msgid "Authentication code"
++msgstr "Authentication code"
++
++#: src/features/auth/sign-in.tsx
++msgid "Backup code"
++msgstr "Backup code"
++
++#: src/features/consent/describe.ts
++msgid "Confirm who you are."
++msgstr "Confirm who you are."
++
++#: src/features/auth/result.ts
++msgid "Could not reach the server. Try again."
++msgstr "Could not reach the server. Try again."
++
++#: src/features/auth/sign-in.tsx
++msgid "Don't have an account? <0>Sign up</0>"
++msgstr "Don't have an account? <0>Sign up</0>"
++
++#: src/features/auth/sign-in.tsx
++msgid "Email"
++msgstr "Email"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter a backup code"
++msgstr "Enter a backup code"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter the code from your authenticator app"
++msgstr "Enter the code from your authenticator app"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter your email address"
++msgstr "Enter your email address"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter your password"
++msgstr "Enter your password"
++
++#: src/features/layout/layout.tsx
++msgid "Home"
++msgstr "Home"
++
++#: src/features/consent/describe.ts
++msgid "Keep access after you sign out. Access continues until you revoke it, or until the app does not refresh it for 30 days."
++msgstr "Keep access after you sign out. Access continues until you revoke it, or until the app does not refresh it for 30 days."
++
++#: src/features/auth/sign-in.tsx
++msgid "or"
++msgstr "or"
++
++#: src/features/auth/sign-in.tsx
++msgid "Password"
++msgstr "Password"
++
++#: src/features/layout/layout.tsx
++msgid "Security"
++msgstr "Security"
++
++#: src/features/consent/describe.ts
++msgid "See your email address."
++msgstr "See your email address."
++
++#: src/features/consent/describe.ts
++msgid "See your name and profile picture."
++msgstr "See your name and profile picture."
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign in"
++msgstr "Sign in"
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign in with a passkey"
++msgstr "Sign in with a passkey"
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign in with OIDC"
++msgstr "Sign in with OIDC"
++
++#: src/features/layout/layout.tsx
++msgid "Sign out"
++msgstr "Sign out"
++
++#: src/features/auth/result.ts
++msgid "Sign out and sign in again, then retry."
++msgstr "Sign out and sign in again, then retry."
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign-in failed ({failed})."
++msgstr "Sign-in failed ({failed})."
++
++#: src/features/layout/layout.tsx
++msgid "Sign-out failed. Try again."
++msgstr "Sign-out failed. Try again."
++
++#: src/main.tsx
++msgid "Something went wrong. Reload the page."
++msgstr "Something went wrong. Reload the page."
++
++#: src/features/auth/result.ts
++msgid "Something went wrong. Try again."
++msgstr "Something went wrong. Try again."
++
++#: src/features/auth/result.ts
++msgid "This code was already used. Wait for the next code."
++msgstr "This code was already used. Wait for the next code."
++
++#: src/features/auth/result.ts
++msgid "This sign-in link is not valid or has expired. Start again from your app."
++msgstr "This sign-in link is not valid or has expired. Start again from your app."
++
++#: src/features/auth/sign-in.tsx
++msgid "Two-factor authentication"
++msgstr "Two-factor authentication"
++
++#: src/features/auth/sign-in.tsx
++msgid "Use a backup code"
++msgstr "Use a backup code"
++
++#: src/features/consent/describe.ts
++msgid "Use the \"{scope}\" permission."
++msgstr "Use the \"{scope}\" permission."
++
++#: src/features/auth/sign-in.tsx
++msgid "Use your authenticator app"
++msgstr "Use your authenticator app"
++
++#: src/features/auth/sign-in.tsx
++msgid "Verify"
++msgstr "Verify"
++
++#: src/features/layout/layout.tsx
++msgid "Webhooks"
++msgstr "Webhooks"
+diff --git a/apps/web/src/locales/th.po b/apps/web/src/locales/th.po
+new file mode 100644
+index 0000000..6fff57a
+--- /dev/null
++++ b/apps/web/src/locales/th.po
+@@ -0,0 +1,152 @@
++msgid ""
++msgstr ""
++"POT-Creation-Date: 2026-12-25 15:03+0700\n"
++"MIME-Version: 1.0\n"
++"Content-Type: text/plain; charset=utf-8\n"
++"Content-Transfer-Encoding: 8bit\n"
++"X-Generator: @lingui/cli\n"
++"Language: th\n"
++
++#: src/features/consent/describe.ts
++msgid "an unknown address"
++msgstr "ที่อยู่ที่ไม่รู้จัก"
++
++#: src/features/layout/layout.tsx
++msgid "API keys"
++msgstr "คีย์ API"
++
++#: src/features/auth/sign-in.tsx
++msgid "Authentication code"
++msgstr "รหัสยืนยันตัวตน"
++
++#: src/features/auth/sign-in.tsx
++msgid "Backup code"
++msgstr "รหัสสำรอง"
++
++#: src/features/consent/describe.ts
++msgid "Confirm who you are."
++msgstr "ยืนยันว่าคุณคือใคร"
++
++#: src/features/auth/result.ts
++msgid "Could not reach the server. Try again."
++msgstr "เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ ลองอีกครั้ง"
++
++#: src/features/auth/sign-in.tsx
++msgid "Don't have an account? <0>Sign up</0>"
++msgstr "ยังไม่มีบัญชีใช่ไหม <0>สมัครสมาชิก</0>"
++
++#: src/features/auth/sign-in.tsx
++msgid "Email"
++msgstr "อีเมล"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter a backup code"
++msgstr "กรอกรหัสสำรอง"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter the code from your authenticator app"
++msgstr "กรอกรหัสจากแอปยืนยันตัวตน"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter your email address"
++msgstr "กรอกอีเมลของคุณ"
++
++#: src/features/auth/sign-in.tsx
++msgid "Enter your password"
++msgstr "กรอกรหัสผ่าน"
++
++#: src/features/layout/layout.tsx
++msgid "Home"
++msgstr "หน้าแรก"
++
++#: src/features/consent/describe.ts
++msgid "Keep access after you sign out. Access continues until you revoke it, or until the app does not refresh it for 30 days."
++msgstr "คงสิทธิ์ไว้หลังจากคุณออกจากระบบ จนกว่าคุณจะเพิกถอน หรือแอปไม่ต่ออายุภายใน 30 วัน"
++
++#: src/features/auth/sign-in.tsx
++msgid "or"
++msgstr "หรือ"
++
++#: src/features/auth/sign-in.tsx
++msgid "Password"
++msgstr "รหัสผ่าน"
++
++#: src/features/layout/layout.tsx
++msgid "Security"
++msgstr "ความปลอดภัย"
++
++#: src/features/consent/describe.ts
++msgid "See your email address."
++msgstr "ดูอีเมลของคุณ"
++
++#: src/features/consent/describe.ts
++msgid "See your name and profile picture."
++msgstr "ดูชื่อและรูปโปรไฟล์ของคุณ"
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign in"
++msgstr "เข้าสู่ระบบ"
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign in with a passkey"
++msgstr "เข้าสู่ระบบด้วยพาสคีย์"
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign in with OIDC"
++msgstr "เข้าสู่ระบบด้วย OIDC"
++
++#: src/features/layout/layout.tsx
++msgid "Sign out"
++msgstr "ออกจากระบบ"
++
++#: src/features/auth/result.ts
++msgid "Sign out and sign in again, then retry."
++msgstr "ออกจากระบบแล้วเข้าสู่ระบบใหม่ จากนั้นลองอีกครั้ง"
++
++#: src/features/auth/sign-in.tsx
++msgid "Sign-in failed ({failed})."
++msgstr "เข้าสู่ระบบไม่สำเร็จ ({failed})"
++
++#: src/features/layout/layout.tsx
++msgid "Sign-out failed. Try again."
++msgstr "ออกจากระบบไม่สำเร็จ ลองอีกครั้ง"
++
++#: src/main.tsx
++msgid "Something went wrong. Reload the page."
++msgstr "เกิดข้อผิดพลาด โปรดโหลดหน้าใหม่"
++
++#: src/features/auth/result.ts
++msgid "Something went wrong. Try again."
++msgstr "เกิดข้อผิดพลาด ลองอีกครั้ง"
++
++#: src/features/auth/result.ts
++msgid "This code was already used. Wait for the next code."
++msgstr "รหัสนี้ถูกใช้แล้ว รอรหัสถัดไป"
++
++#: src/features/auth/result.ts
++msgid "This sign-in link is not valid or has expired. Start again from your app."
++msgstr "ลิงก์เข้าสู่ระบบนี้ไม่ถูกต้องหรือหมดอายุ เริ่มใหม่จากแอปของคุณ"
++
++#: src/features/auth/sign-in.tsx
++msgid "Two-factor authentication"
++msgstr "การยืนยันตัวตนสองขั้นตอน"
++
++#: src/features/auth/sign-in.tsx
++msgid "Use a backup code"
++msgstr "ใช้รหัสสำรอง"
++
++#: src/features/consent/describe.ts
++msgid "Use the \"{scope}\" permission."
++msgstr "ใช้สิทธิ์ \"{scope}\""
++
++#: src/features/auth/sign-in.tsx
++msgid "Use your authenticator app"
++msgstr "ใช้แอปยืนยันตัวตน"
++
++#: src/features/auth/sign-in.tsx
++msgid "Verify"
++msgstr "ยืนยัน"
++
++#: src/features/layout/layout.tsx
++msgid "Webhooks"
++msgstr "เว็บฮุก"
+diff --git a/apps/web/src/main.tsx b/apps/web/src/main.tsx
+index 12dc43e..0f974e7 100644
+--- a/apps/web/src/main.tsx
++++ b/apps/web/src/main.tsx
+@@ -1,7 +1,11 @@
++import { i18n } from '@lingui/core';
++import { I18nProvider } from '@lingui/react';
++import { Trans } from '@lingui/react/macro';
+ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+ import { createRouter, RouterProvider } from '@tanstack/react-router';
+ import { StrictMode } from 'react';
+ import { createRoot } from 'react-dom/client';
++import { detectLocale, loadLocale } from './i18n.ts';
+ import './index.css';
+ import { parseSearch, stringifySearch } from './lib/search.ts';
+ import { routeTree } from './routeTree.gen.ts';
+@@ -17,7 +21,7 @@ const router = createRouter({
+   stringifySearch,
+   defaultErrorComponent: () => (
+     <p role="alert" className="p-4">
+-      Something went wrong. Reload the page.
++      <Trans>Something went wrong. Reload the page.</Trans>
+     </p>
+   ),
+ });
+@@ -28,10 +32,14 @@ declare module '@tanstack/react-router' {
+   }
+ }
+ 
++await loadLocale(detectLocale(navigator.languages));
++
+ createRoot(document.getElementById('root')!).render(
+   <StrictMode>
+-    <QueryClientProvider client={queryClient}>
+-      <RouterProvider router={router} />
+-    </QueryClientProvider>
++    <I18nProvider i18n={i18n}>
++      <QueryClientProvider client={queryClient}>
++        <RouterProvider router={router} />
++      </QueryClientProvider>
++    </I18nProvider>
+   </StrictMode>,
+ );
+diff --git a/apps/web/src/po.d.ts b/apps/web/src/po.d.ts
+new file mode 100644
+index 0000000..4c05c17
+--- /dev/null
++++ b/apps/web/src/po.d.ts
+@@ -0,0 +1,3 @@
++declare module '*.po' {
++  export const messages: import('@lingui/core').Messages;
++}
+diff --git a/apps/web/src/test-setup.ts b/apps/web/src/test-setup.ts
+new file mode 100644
+index 0000000..a0cb4ed
+--- /dev/null
++++ b/apps/web/src/test-setup.ts
+@@ -0,0 +1,4 @@
++import { i18n } from '@lingui/core';
++import { messages } from './locales/en.po';
++
++i18n.loadAndActivate({ locale: 'en', messages });
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index 9e15b4c..bb8c9bc 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -1,3 +1,4 @@
++import { lingui } from '@lingui/vite-plugin';
+ import tailwindcss from '@tailwindcss/vite';
+ import { tanstackRouter } from '@tanstack/router-plugin/vite';
+ import react from '@vitejs/plugin-react';
+@@ -14,6 +15,11 @@ export default defineConfig({
+       generatedRouteTree: './src/routeTree.gen.ts',
+     }),
+     react(),
++    lingui({
++      macroTransform: true,
++      failOnMissing: true,
++      failOnCompileError: true,
++    }),
+     tailwindcss(),
+   ],
+   // localhost, not an IP: a passkey rpID must be a host name.
+diff --git a/apps/web/vitest.config.ts b/apps/web/vitest.config.ts
+index f373d10..6160afb 100644
+--- a/apps/web/vitest.config.ts
++++ b/apps/web/vitest.config.ts
+@@ -1,4 +1,11 @@
++import { lingui } from '@lingui/vite-plugin';
+ import { defineConfig } from 'vitest/config';
+ 
+ // e2e/ belongs to Playwright.
+-export default defineConfig({ test: { include: ['src/**/*.test.ts'] } });
++export default defineConfig({
++  plugins: [lingui({ macroTransform: true })],
++  test: {
++    include: ['src/**/*.test.ts'],
++    setupFiles: ['src/test-setup.ts'],
++  },
++});
