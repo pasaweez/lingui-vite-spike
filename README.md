@@ -4,6 +4,8 @@ A small experiment for [react-nestjs-boilerplate](https://github.com/pasaweez/re
 
 Result: it works. No single check is enough, so the boilerplate runs both `lingui check sync` and `lingui check missing`.
 
+<p align="center"><img src="docs/showcase/checks.gif" width="700" alt="each step, then the result"></p>
+
 Measured on 2026-12-25 with Node 26.15.1 on macOS. An AI agent wrote the code and the Thai text. Nobody reviewed the Thai text.
 
 ## Which check finds what
