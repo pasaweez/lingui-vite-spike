@@ -4,13 +4,15 @@ A small experiment for [react-nestjs-boilerplate](https://github.com/pasaweez/re
 
 Result: it works. No single check is enough, so the boilerplate runs both `lingui check sync` and `lingui check missing`.
 
-Measured on 2026-12-25 with Node 26.15.1 on macOS. An AI agent wrote the code and the Thai text. Nobody reviewed the Thai text.
+<p align="center"><img src="docs/showcase/checks.gif" width="700" alt="In a terminal: the Thai text of the message Email is empty. lingui check sync passes with exit 0. lingui check missing finds one missing translation and stops with exit 1."></p>
+
+The clip and the second cell of `check sync` are from 2026-12-30. The rest was measured on 2026-12-25 with Node 26.15.1 on macOS. An AI agent wrote the code and the Thai text. Nobody reviewed the Thai text.
 
 ## Which check finds what
 
 | Command | Code changed, catalog not updated | One translation missing |
 | --- | --- | --- |
-| `lingui check sync --clean` | exit 1 | not tested |
+| `lingui check sync --clean` | exit 1 | exit 0 |
 | `lingui check missing` | exit 0 | exit 1 |
 | `lingui compile --strict` | exit 0 | exit 1 |
 | `vite build` with `failOnMissing: true` | exit 0 | exit 1 |
